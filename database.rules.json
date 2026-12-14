@@ -30,7 +30,8 @@
         },
         "historial": {
           "$uid": { ".write": "auth != null && (auth.uid === $uid || auth.uid === $admin)" }
-        }
+        },
+        "lecturas": { ".write": "auth != null && auth.uid === $admin" }
       }
     }
   }

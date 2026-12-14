@@ -4,6 +4,9 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -54,14 +57,58 @@ fun ActivadorScreen(nav: NavController, alCambiarRol: () -> Unit) {
     val conexiones = listaEnVivo(Repo.refAlarma("conexiones"), Conexion::class.java).map { it.second }
     val enLinea = datoEnVivo(Repo.conectado, false)
     val t = ahora(5_000)
+    val ctx = LocalContext.current
     Latido(enLinea)
     // Usuarios distintos con un celular Monitoreo en línea
     val usuariosEnLinea = conexiones.filter { it.rol == "monitoreo" && enLineaReciente(it, t) }.map { it.email }.distinct().size
 
-    // Luz: sensor real; si el celular no tiene sensor, se simula con un slider
+    // ---------- Arduino por Bluetooth ----------
+    var permisosOk by remember { mutableStateOf(Arduino.tienePermisos(ctx)) }
+    val pedirPermisos = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { r ->
+        permisosOk = r.values.all { it }
+        if (permisosOk) Arduino.iniciar(ctx)
+    }
+    LaunchedEffect(Unit) {
+        if (permisosOk) Arduino.iniciar(ctx) else pedirPermisos.launch(Arduino.permisos())
+    }
+    LaunchedEffect(Arduino.perdidas) {
+        if (Arduino.perdidas > 0) Toast.makeText(ctx, "Se perdió la conexión con el Arduino. Reconectando…", Toast.LENGTH_LONG).show()
+    }
+    DisposableEffect(Unit) {
+        Arduino.alRecibirHistorial = { segundos, lux -> Repo.agregarLectura(System.currentTimeMillis() - segundos * 1000, lux) }
+        onDispose { }
+    }
+
+    // Luz: la del Arduino si está conectado; si no, el sensor del celular (respaldo) o un slider si no tiene sensor
     val sensor = luzDelSensor()
     var simulada by remember { mutableFloatStateOf(0f) }
-    val luz = (sensor ?: simulada).roundToInt()
+    val luzArduino = if (Arduino.conectado) Arduino.luz else null
+    val usandoArduino = luzArduino != null
+    val luz = luzArduino ?: (sensor ?: simulada).roundToInt()
+
+    // ---------- Órdenes al Arduino ----------
+    val umbralMinimo = miembros.minOfOrNull { it.second.umbral }
+    val algunoSonando = miembros.any { it.second.sonando }
+    var buzzerEncendido by remember { mutableStateOf(false) }
+    LaunchedEffect(Arduino.conectado, estado.armada) {
+        if (Arduino.conectado) Arduino.enviar(if (estado.armada) "ARMAR" else "DESARMAR")
+    }
+    LaunchedEffect(Arduino.conectado, umbralMinimo) {
+        if (Arduino.conectado && umbralMinimo != null) Arduino.enviar("UMBRAL:$umbralMinimo")
+    }
+    LaunchedEffect(Arduino.conectado, algunoSonando) {
+        if (!Arduino.conectado) return@LaunchedEffect
+        if (algunoSonando) {
+            Arduino.enviar("SONAR")
+            buzzerEncendido = true
+        } else if (buzzerEncendido) {
+            Arduino.enviar("PARAR")
+            buzzerEncendido = false
+        }
+    }
+    LaunchedEffect(Arduino.conectado, enLinea) {
+        if (enLinea) Repo.actualizar(Repo.refAlarma("estado"), mapOf("arduino" to Arduino.conectado))
+    }
 
     // Cada vez que hay internet, avisa "estoy conectado" (y Firebase avisa solo si se corta)
     LaunchedEffect(enLinea) {
@@ -135,9 +182,40 @@ fun ActivadorScreen(nav: NavController, alCambiarRol: () -> Unit) {
             )
             val sonando = miembros.count { it.second.sonando }
             if (sonando > 0 && enLinea) Chip("SONANDO para $sonando usuario(s)", C.Rojo, C.AmbarFondo)
-            if (sensor == null) {
+            Text(if (usandoArduino) "Medida por el sensor del Arduino" else "Medida por el sensor del celular (respaldo)",
+                color = C.Gris, fontSize = 12.sp, modifier = Modifier.align(Alignment.CenterHorizontally))
+            if (sensor == null && !usandoArduino) {
                 Text("Este celular no tiene sensor de luz: simula la luz", color = C.Ambar, fontSize = 12.sp)
                 Slider(value = simulada, onValueChange = { simulada = it }, valueRange = 0f..500f)
+            }
+        }
+
+        // ---------- Tarjeta del Arduino ----------
+        Tarjeta {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Arduino (Bluetooth)", fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.weight(1f))
+                if (Arduino.conectado) Chip("● Conectado", C.Verde, C.VerdeFondo)
+                else Chip("● Desconectado", C.Rojo, C.AmbarFondo)
+            }
+            Text(Arduino.estado, color = if (Arduino.conectado) C.Gris else C.Ambar, fontSize = 13.sp)
+            if (Arduino.conectado) {
+                Text("En el Arduino: ${if (Arduino.armada) "armada" else "desarmada"} · ${if (Arduino.sonando) "sonando" else "en silencio"} · umbral ${Arduino.umbral} lux",
+                    color = C.Gris, fontSize = 12.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { Arduino.enviar("SONAR") }, modifier = Modifier.weight(1f)) {
+                        Text("Probar buzzer", color = C.Texto)
+                    }
+                    OutlinedButton(onClick = { Arduino.enviar("PARAR") }, modifier = Modifier.weight(1f)) {
+                        Text("Parar", color = C.Texto)
+                    }
+                }
+            } else if (!permisosOk) {
+                Text("La app necesita el permiso de Dispositivos cercanos para conectarse al Arduino.", color = C.Gris, fontSize = 12.sp)
+                Button(onClick = { pedirPermisos.launch(Arduino.permisos()) }, modifier = Modifier.fillMaxWidth()) {
+                    Text("Dar permiso de Bluetooth")
+                }
+            } else {
+                Text("Mientras tanto se usa el sensor de luz del celular. El Arduino sigue funcionando solo.", color = C.Gris, fontSize = 12.sp)
             }
         }
 
@@ -175,6 +253,7 @@ fun ActivadorScreen(nav: NavController, alCambiarRol: () -> Unit) {
 
         // Cambiar este celular a Monitoreo: el admin queda como usuario de su propia alarma
         OutlinedButton(onClick = {
+            Arduino.detener()
             Repo.rol = "monitoreo"
             Repo.actualizar(Repo.refAlarma("miembros/${Repo.uid}"), mapOf("email" to Repo.email))
             alCambiarRol()
@@ -225,10 +304,11 @@ fun ConexionesScreen(nav: NavController, alSalir: () -> Unit) {
             Fila("Última lectura enviada", if (ultimoEnvio > 0) "hace ${duracion(t - ultimoEnvio)}" else "—")
             Fila("Red", tipoRed(ctx))
             Fila("Conexión", if (enLinea) "Cifrada (TLS)" else "Sin conexión", if (enLinea) C.Verde else C.Rojo)
+            Fila("Arduino (Bluetooth)", if (Arduino.conectado) "Conectado" else "Desconectado", if (Arduino.conectado) C.Verde else C.Rojo)
         }
 
         // Salir (el Activador no tiene pantalla de Configuración)
-        TextButton(onClick = { Repo.cerrarSesion(); alSalir() }, modifier = Modifier.align(Alignment.CenterHorizontally)) {
+        TextButton(onClick = { Arduino.detener(); Repo.cerrarSesion(); alSalir() }, modifier = Modifier.align(Alignment.CenterHorizontally)) {
             Text("Cerrar sesión", color = C.Gris)
         }
     }

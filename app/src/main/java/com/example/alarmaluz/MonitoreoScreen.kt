@@ -101,6 +101,10 @@ fun MonitoreoScreen(nav: NavController) {
                 Text("0", color = C.Gris, fontSize = 12.sp)
                 Text("Te suena a los ${yo.umbral} lux", color = C.Gris, fontSize = 12.sp)
             }
+            if (activadorOnline) Text(
+                if (estado.arduino) "● Luz medida por el Arduino" else "● Arduino desconectado: luz del sensor del celular",
+                color = if (estado.arduino) C.Verde else C.Ambar, fontSize = 12.sp
+            )
         }
 
         // Hora estimada y cuenta regresiva

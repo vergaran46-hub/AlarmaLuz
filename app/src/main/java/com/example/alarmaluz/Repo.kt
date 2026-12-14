@@ -21,9 +21,10 @@ import java.util.UUID
         miembros/{uid}          email, umbral, sonando, sonoEn, luzAlSonar (uno por usuario Monitoreo)
         conexiones/{celular}    rol, modelo, email, online, ultimoDato
         historial/{uid}/{id}    alarmas de cada usuario
+        lecturas/{id}           lecturas que el Arduino guardó sin conexión (hora, lux)
     usuarios/{uid}/config       preferencias personales (vibración, linterna, sonido, ciudad)
 */
-data class Estado(val luz: Int = 0, val armada: Boolean = true, val admin: String = "")
+data class Estado(val luz: Int = 0, val armada: Boolean = true, val admin: String = "", val arduino: Boolean = false)
 data class Miembro(val email: String = "", val umbral: Int = 100, val sonando: Boolean = false,
                    val sonoEn: Long = 0, val luzAlSonar: Int = 0)
 data class Config(val vibracion: Boolean = true, val linterna: Boolean = true, val sonido: String = "Alarma",
@@ -130,6 +131,7 @@ object Repo {
     // ---------- Escrituras ----------
     fun actualizar(ref: DatabaseReference, cambios: Map<String, Any>) { ref.updateChildren(cambios) }
     fun agregarEvento(uidMiembro: String, e: Evento) { refAlarma("historial/$uidMiembro").push().setValue(e) }
+    fun agregarLectura(hora: Long, lux: Int) { refAlarma("lecturas").push().setValue(mapOf("hora" to hora, "lux" to lux)) }
 
     // Marca este celular como conectado. Si se corta la conexión, Firebase lo marca offline solo.
     fun registrarDispositivo() {
