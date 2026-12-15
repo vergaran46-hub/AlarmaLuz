@@ -7,6 +7,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -22,20 +23,23 @@ private val ciudades = listOf(
 private val sonidos = listOf("Alarma", "Notificación", "Tono")
 
 @Composable
-fun ConfigScreen(nav: NavController, alSalir: () -> Unit, alCambiarRol: () -> Unit) {
+fun ConfigScreen(nav: NavController, alSalir: () -> Unit, alCambiar: () -> Unit) {
+    val ctx = LocalContext.current
+    val dueno = Repo.rol == "dueno"
     val config = datoEnVivo(Repo.refUsuario("config"), Config())                 // preferencias personales
     val yo = datoEnVivo(Repo.refAlarma("miembros/${Repo.uid}"), Miembro())      // mi umbral en esta alarma
     val estado = datoEnVivo(Repo.refAlarma("estado"), Estado())
+    val codigo = datoEnVivo(Repo.refAlarma("codigo"), "")
     // Valor local del slider; se guarda en Firebase solo al soltarlo
     var umbral by remember(yo.umbral) { mutableFloatStateOf(yo.umbral.toFloat()) }
     var estimada by remember { mutableStateOf<Long?>(null) }
     LaunchedEffect(yo.umbral, config.lat, config.lon) { estimada = Sol.horaEstimada(config.lat, config.lon, yo.umbral) }
     fun guardar(campo: String, valor: Any) = Repo.actualizar(Repo.refUsuario("config"), mapOf(campo to valor))
 
-    Pantalla(nav, "config", pestanasMonitoreo) {
-        Text("Configuración", fontSize = 22.sp, fontWeight = FontWeight.ExtraBold)
+    Pantalla(nav, "config", pestanas()) {
+        Text("Ajustes", fontSize = 22.sp, fontWeight = FontWeight.ExtraBold)
 
-        // Umbral de luz (slider)
+        // Umbral de luz (slider): el dueño se lo manda al Arduino
         Tarjeta {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Despertar con", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
@@ -43,7 +47,7 @@ fun ConfigScreen(nav: NavController, alSalir: () -> Unit, alCambiarRol: () -> Un
             }
             Slider(
                 value = umbral, onValueChange = { umbral = it }, valueRange = 10f..500f,
-                onValueChangeFinished = {   // el umbral va en la alarma: el Activador lo usa para hacerme sonar
+                onValueChangeFinished = {
                     Repo.actualizar(Repo.refAlarma("miembros/${Repo.uid}"), mapOf("umbral" to umbral.roundToInt()))
                 }
             )
@@ -58,9 +62,10 @@ fun ConfigScreen(nav: NavController, alSalir: () -> Unit, alCambiarRol: () -> Un
                     color = C.Texto, fontSize = 13.sp, modifier = Modifier.padding(12.dp)
                 )
             }
+            if (dueno) Text("Se envía al Arduino apenas lo sueltas", color = C.Gris, fontSize = 12.sp)
         }
 
-        // Opciones
+        // Opciones del sonido de este celular
         Tarjeta {
             Menu("Ubicación", config.ciudad, ciudades.map { it.first }) { nombre ->
                 val c = ciudades.first { it.first == nombre }
@@ -71,30 +76,33 @@ fun ConfigScreen(nav: NavController, alSalir: () -> Unit, alCambiarRol: () -> Un
             Menu("Sonido", config.sonido, sonidos) { guardar("sonido", it) }
         }
 
-        // Alarma a la que estoy unido
-        Tarjeta {
-            Text("Alarma", fontWeight = FontWeight.Bold)
-            Text("Unido a la alarma de ${estado.admin.ifEmpty { "…" }}", color = C.Gris)
-            TextButton(onClick = { Repo.salirDeAlarma(); alCambiarRol() }) { Text("Salir de esta alarma / unirme a otra") }
-        }
-
-        // Rol de este celular (radio buttons)
-        Tarjeta {
-            Text("Este celular funciona como", fontWeight = FontWeight.Bold)
-            Row {
-                listOf("activador" to "Activador (admin)", "monitoreo" to "Monitoreo").forEach { (valor, texto) ->
-                    val elegir = { if (valor == "activador" && Repo.rol != valor) { Repo.serActivador(); alCambiarRol() } }
-                    Row(Modifier.weight(1f).clickable { elegir() }, verticalAlignment = Alignment.CenterVertically) {
-                        RadioButton(selected = Repo.rol == valor, onClick = { elegir() })
-                        Text(texto)
-                    }
-                }
+        if (dueno) {
+            // Código para invitar a otros celulares (opcional)
+            Tarjeta {
+                Text("Código para invitar", color = C.Gris)
+                Text(codigo.ifEmpty { "Generando…" }, fontSize = 30.sp, fontWeight = FontWeight.ExtraBold,
+                    color = C.Ambar, letterSpacing = 6.sp)
+                Text("Otro celular lo escribe para ver la luz y que también le suene", color = C.Gris, fontSize = 12.sp)
+                Repo.errorCodigo?.let { Text("No se pudo crear el código: $it", color = C.Rojo, fontSize = 12.sp) }
+            }
+            // Arduino vinculado
+            Tarjeta {
+                Text("Tu Arduino", fontWeight = FontWeight.Bold)
+                Text("Vinculado a: ${Repo.arduinoGuardado ?: "ninguno todavía"}", color = C.Gris, fontSize = 13.sp)
+                Text("La app solo se conecta a este Arduino y verifica la clave en cada conexión.", color = C.Gris, fontSize = 12.sp)
+                TextButton(onClick = { Arduino.olvidar(ctx) }) { Text("Olvidar y buscar otro Arduino") }
+            }
+        } else {
+            Tarjeta {
+                Text("Invitado", fontWeight = FontWeight.Bold)
+                Text("Estás en la alarma de ${estado.admin.ifEmpty { "…" }}", color = C.Gris)
+                TextButton(onClick = { Repo.salirDeAlarma(); Repo.rol = null; alCambiar() }) { Text("Salir de esta alarma") }
             }
         }
 
-        Text("Tu configuración se guarda en tu cuenta", color = C.Gris, fontSize = 12.sp,
+        Text("Tus ajustes se guardan en tu cuenta", color = C.Gris, fontSize = 12.sp,
             modifier = Modifier.align(Alignment.CenterHorizontally))
-        OutlinedButton(onClick = { Repo.cerrarSesion(); alSalir() }, modifier = Modifier.fillMaxWidth().height(52.dp)) {
+        OutlinedButton(onClick = { Arduino.detener(); Repo.cerrarSesion(); alSalir() }, modifier = Modifier.fillMaxWidth().height(52.dp)) {
             Text("Cerrar sesión", color = C.Texto, fontWeight = FontWeight.Bold)
         }
     }
@@ -123,33 +131,33 @@ fun Menu(texto: String, actual: String, opciones: List<String>, alElegir: (Strin
     }
 }
 
-// Primera vez en este celular: elegir cómo se usará
+// Primera vez en este celular: ¿tienes el Arduino o te invitaron?
 @Composable
-fun RolScreen(alElegir: () -> Unit) {
+fun BienvenidaScreen(alElegir: () -> Unit) {
     Column(
         Modifier.fillMaxSize().systemBarsPadding().padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically)
     ) {
-        Text("¿Cómo usarás este celular?", fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
-        Text("Puedes cambiarlo después en Configuración.", color = C.Gris)
-        OpcionRol("Activador (admin)", "Queda junto a la ventana, mide la luz y ve quién está conectado. Crea un código para que otros se unan.") {
-            Repo.serActivador(); alElegir()
+        Text("Bienvenido a LuzAlarma", fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
+        Text("Te despierta con la luz del sol que mide el Arduino en tu ventana.", color = C.Gris)
+        Opcion("Tengo el Arduino", "Este celular se conecta por Bluetooth al Arduino LuzAlarma y aquí suena tu alarma.") {
+            Repo.serDueno(); alElegir()
         }
-        OpcionRol("Monitoreo", "Lo tienes tú: te muestra la luz y aquí suena tu alarma. Te unes con el código del admin.") {
-            Repo.rol = "monitoreo"; alElegir()
+        Opcion("Me invitaron", "Escribe el código de otra persona para ver su luz y que también te suene a ti.") {
+            Repo.rol = "invitado"; alElegir()
         }
     }
 }
 
 @Composable
-private fun OpcionRol(titulo: String, texto: String, alTocar: () -> Unit) {
+private fun Opcion(titulo: String, texto: String, alTocar: () -> Unit) {
     Tarjeta(Modifier.clickable(onClick = alTocar)) {
         Text(titulo, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = C.Ambar)
         Text(texto, color = C.Gris)
     }
 }
 
-// Monitoreo sin alarma: escribe el código que muestra el Activador del admin
+// Invitado sin alarma: escribe el código que el dueño ve en Ajustes
 @Composable
 fun UnirseScreen(alUnirse: () -> Unit, alVolver: () -> Unit) {
     var codigo by remember { mutableStateOf("") }
@@ -160,7 +168,7 @@ fun UnirseScreen(alUnirse: () -> Unit, alVolver: () -> Unit) {
         verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically)
     ) {
         Text("Únete a una alarma", fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
-        Text("Escribe el código de 6 letras que aparece en el celular Activador del admin.", color = C.Gris)
+        Text("Escribe el código de 6 letras que el dueño del Arduino ve en Ajustes.", color = C.Gris)
         OutlinedTextField(
             value = codigo, onValueChange = { codigo = it.uppercase().take(6) },
             label = { Text("Código de la alarma") }, singleLine = true, modifier = Modifier.fillMaxWidth()
@@ -175,7 +183,7 @@ fun UnirseScreen(alUnirse: () -> Unit, alVolver: () -> Unit) {
             modifier = Modifier.fillMaxWidth().height(54.dp)
         ) { Text(if (cargando) "Uniendo…" else "Unirme", fontWeight = FontWeight.Bold) }
         TextButton(onClick = alVolver, modifier = Modifier.align(Alignment.CenterHorizontally)) {
-            Text("Volver a elegir el modo de este celular", color = C.Gris)
+            Text("Volver", color = C.Gris)
         }
     }
 }
