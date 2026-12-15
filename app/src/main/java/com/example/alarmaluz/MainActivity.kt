@@ -29,17 +29,11 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-// A dónde ir: sin sesión -> login; primera vez -> bienvenida; invitado sin código -> unirse; si no, inicio
+// A dónde ir: sin sesión -> login; con sesión -> inicio
 fun destino(): String {
-    if (Repo.rol == "activador") Repo.rol = "dueno"      // celulares con la versión anterior
-    if (Repo.rol == "monitoreo") Repo.rol = "invitado"
-    return when {
-        Repo.usuario == null -> "login"
-        Repo.rol == null -> "bienvenida"
-        Repo.rol == "dueno" && Repo.alarma == null -> { Repo.serDueno(); "inicio" }
-        Repo.alarma == null -> "unirse"
-        else -> "inicio"
-    }
+    if (Repo.usuario == null) return "login"
+    if (Repo.alarma != Repo.uid) Repo.prepararAlarma()
+    return "inicio"
 }
 
 // Navega borrando el historial (para que "atrás" no vuelva al login)
@@ -53,19 +47,15 @@ fun App() {
     val inicio = remember { destino() }
     val actual by nav.currentBackStackEntryAsState()
 
-    // Mientras se está en las pestañas, la alarma y el Arduino funcionan aunque cambies de pantalla
+    // Mientras se está en las pestañas, el Arduino funciona aunque cambies de pantalla
     if ((actual?.destination?.route ?: "") in rutasConPestanas) Vigilante()
 
     NavHost(navController = nav, startDestination = inicio) {
         composable("login") { LoginScreen(alIngresar = { nav.irLimpio(destino()) }) }
-        composable("bienvenida") { BienvenidaScreen(alElegir = { nav.irLimpio(destino()) }) }
-        composable("unirse") {
-            UnirseScreen(alUnirse = { nav.irLimpio(destino()) }, alVolver = { Repo.rol = null; nav.irLimpio(destino()) })
-        }
         composable("inicio") { InicioScreen(nav) }
         composable("historial") { HistorialScreen(nav) }
         composable("config") {
-            ConfigScreen(nav, alSalir = { nav.irLimpio("login") }, alCambiar = { nav.irLimpio(destino()) })
+            ConfigScreen(nav, alSalir = { nav.irLimpio("login") })
         }
         composable("conexiones") { ConexionesScreen(nav) }
     }

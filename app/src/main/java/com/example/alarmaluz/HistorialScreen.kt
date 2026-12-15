@@ -21,7 +21,7 @@ fun HistorialScreen(nav: NavController) {
     val lista = historial.filter { it.sonoEn >= desde }.sortedByDescending { it.sonoEn }
     val tiempos = lista.filter { it.tipo == "sono" }.map { it.apagadaEn - it.sonoEn }
 
-    Pantalla(nav, "historial", pestanas()) {
+    Pantalla(nav, "historial", pestanas) {
         Text("Historial", fontSize = 22.sp, fontWeight = FontWeight.ExtraBold)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(selected = !mes, onClick = { mes = false }, label = { Text("Esta semana") })
