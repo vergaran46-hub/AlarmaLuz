@@ -3,7 +3,7 @@
 // ---------- Pines ----------
 const int PIN_LDR = A0;
 const int PIN_BUZZER = 8;
-const int PIN_LED = 9;
+const int PIN_LED = 13;
 
 // ---------- Ajustes ----------
 const unsigned long CADA_LECTURA = 1000;
@@ -45,6 +45,7 @@ unsigned long ultimoEnvioHistorial = 0;
 void setup() {
   Serial.begin(9600);
   pinMode(PIN_BUZZER, OUTPUT);
+  digitalWrite(PIN_BUZZER, HIGH);
   pinMode(PIN_LED, OUTPUT);
 
   if (!BLE.begin()) {
@@ -105,9 +106,9 @@ void loop() {
 // ---------- Sensor ----------
 int leerLux() {
   int adc = analogRead(PIN_LDR);
-  if (adc <= 0) return 0;
+  if (adc <= 0) adc = 1;
   if (adc >= 1023) adc = 1022;
-  float resistencia = 10000.0 * (1023 - adc) / adc;
+  float resistencia = 10000.0 * adc / (1023 - adc);
   float lux = 500.0 / (resistencia / 1000.0);
   return (int) lux;
 }
@@ -215,11 +216,13 @@ void manejarSonido(unsigned long ahora) {
         digitalWrite(PIN_LED, HIGH);
       } else {
         noTone(PIN_BUZZER);
+        digitalWrite(PIN_BUZZER, HIGH);
         digitalWrite(PIN_LED, LOW);
       }
     }
   } else {
     noTone(PIN_BUZZER);
+    digitalWrite(PIN_BUZZER, HIGH);
     pitidoOn = false;
     if (conectado) {
       digitalWrite(PIN_LED, LOW);
