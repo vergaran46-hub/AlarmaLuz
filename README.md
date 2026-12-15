@@ -18,7 +18,7 @@ Proyecto de TI3042 Aplicaciones Móviles para IoT, INACAP Copiapó.
 | Cifrado Bluetooth | Todos los mensajes entre la app y el Arduino viajan cifrados con una clave compartida (cifrado tipo Vigenère sobre texto). En cada conexión la clave empieza en otra posición, así el mismo comando se ve distinto cada vez. |
 | Cifrado en internet | Firebase y la API de Open-Meteo usan HTTPS/TLS. |
 | Solo dispositivos autorizados | La app guarda la dirección del primer Arduino verificado y después solo se conecta a ese. Se puede olvidar desde Ajustes. |
-| Validación de datos | El Arduino ignora comandos desconocidos y rechaza umbrales fuera de 10–500 lux. Las reglas de Firebase validan el mismo rango. |
+| Validación de datos | El Arduino ignora comandos desconocidos y rechaza umbrales fuera de 10–2000 lux. Las reglas de Firebase validan el mismo rango. |
 | Mínimo privilegio | El permiso de Bluetooth ("Dispositivos cercanos") se pide al usarlo y en Android 12+ se declara sin ubicación. La ciudad se elige de una lista, sin GPS. |
 | Disponibilidad y contingencia | Reconexión automática, aviso cuando se pierde el Bluetooth, el Arduino suena solo si no hay app y guarda una lectura por minuto (hasta 60), que se envían al reconectar. |
 

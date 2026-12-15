@@ -20,7 +20,7 @@
         "miembros": {
           "$uid": {
             ".write": "auth != null && (auth.uid === $uid || auth.uid === $admin)",
-            "umbral": { ".validate": "newData.isNumber() && newData.val() >= 10 && newData.val() <= 500" }
+            "umbral": { ".validate": "newData.isNumber() && newData.val() >= 10 && newData.val() <= 2000" }
           }
         },
         "conexiones": {

@@ -40,7 +40,7 @@ fun ConfigScreen(nav: NavController, alSalir: () -> Unit) {
                 Text("${umbral.roundToInt()} lux", color = C.Ambar, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
             }
             Slider(
-                value = umbral, onValueChange = { umbral = it }, valueRange = 10f..500f,
+                value = umbral, onValueChange = { umbral = it }, valueRange = 10f..2000f,
                 onValueChangeFinished = {
                     Repo.actualizar(Repo.refAlarma("miembros/${Repo.uid}"), mapOf("umbral" to umbral.roundToInt()))
                 }

@@ -191,10 +191,10 @@ void procesarComando(String comando, String origen) {
     sonando = false;
   } else if (comando.startsWith("UMBRAL:")) {
     int valor = comando.substring(7).toInt();
-    if (valor >= 10 && valor <= 500) {
+    if (valor >= 10 && valor <= 2000) {
       umbral = valor;
     } else {
-      Serial.println("Umbral rechazado: debe estar entre 10 y 500");
+      Serial.println("Umbral rechazado: debe estar entre 10 y 2000");
     }
   } else if (comando == "ESTADO") {
   } else {
