@@ -3,7 +3,7 @@
 // ---------- Pines ----------
 const int PIN_LDR = A0;
 const int PIN_BUZZER = 8;
-const int PIN_LED = 13;
+const int PIN_AVISO = 13;
 
 // ---------- Ajustes ----------
 const unsigned long CADA_LECTURA = 1000;
@@ -46,14 +46,14 @@ void setup() {
   Serial.begin(9600);
   pinMode(PIN_BUZZER, OUTPUT);
   digitalWrite(PIN_BUZZER, HIGH);
-  pinMode(PIN_LED, OUTPUT);
+  pinMode(PIN_AVISO, OUTPUT);
 
   if (!BLE.begin()) {
     Serial.println("Error: no se pudo iniciar el Bluetooth");
     while (true) {
-      digitalWrite(PIN_LED, HIGH);
+      digitalWrite(PIN_AVISO, HIGH);
       delay(100);
-      digitalWrite(PIN_LED, LOW);
+      digitalWrite(PIN_AVISO, LOW);
       delay(100);
     }
   }
@@ -213,11 +213,11 @@ void manejarSonido(unsigned long ahora) {
       pitidoOn = !pitidoOn;
       if (pitidoOn) {
         tone(PIN_BUZZER, 2000);
-        digitalWrite(PIN_LED, HIGH);
+        digitalWrite(PIN_AVISO, HIGH);
       } else {
         noTone(PIN_BUZZER);
         digitalWrite(PIN_BUZZER, HIGH);
-        digitalWrite(PIN_LED, LOW);
+        digitalWrite(PIN_AVISO, LOW);
       }
     }
   } else {
@@ -225,9 +225,9 @@ void manejarSonido(unsigned long ahora) {
     digitalWrite(PIN_BUZZER, HIGH);
     pitidoOn = false;
     if (conectado) {
-      digitalWrite(PIN_LED, LOW);
+      digitalWrite(PIN_AVISO, LOW);
     } else {
-      digitalWrite(PIN_LED, ((ahora / 1000) % 2 == 0) ? HIGH : LOW);
+      digitalWrite(PIN_AVISO, ((ahora / 1000) % 2 == 0) ? HIGH : LOW);
     }
   }
 }
