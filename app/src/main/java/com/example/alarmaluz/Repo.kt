@@ -14,12 +14,10 @@ import com.google.firebase.database.*
 import java.util.UUID
 
 /*  ESTRUCTURA EN FIREBASE
-    codigos/{CODIGO}            = uid del admin (para unirse con el código)
-    alarmas/{uidAdmin}/
-        codigo                  código de 6 letras de esta alarma
-        estado                  luz, armada, admin, arduino  (lo escribe el celular del dueño)
-        miembros/{uid}          email, umbral, sonando, sonoEn, luzAlSonar (el dueño y cada invitado)
-        conexiones/{celular}    rol, modelo, email, online, ultimoDato
+    alarmas/{uid}/              una alarma por cuenta (tu Arduino)
+        estado                  luz, armada, admin, arduino  (lo escribe el celular conectado al Arduino)
+        miembros/{uid}          email, umbral, sonando, sonoEn, luzAlSonar
+        conexiones/{celular}    rol, modelo, email, online, ultimoDato (tus celulares con esta cuenta)
         historial/{uid}/{id}    alarmas de cada usuario
         lecturas/{id}           lecturas que el Arduino guardó sin conexión (hora, lux)
     usuarios/{uid}/config       preferencias personales (vibración, linterna, sonido, ciudad)
@@ -47,12 +45,7 @@ object Repo {
     val uid get() = usuario?.uid ?: ""
     val email get() = usuario?.email ?: ""
 
-    // Rol de ESTE celular: "dueno" (tiene el Arduino) o "invitado" (entró con un código)
-    var rol: String?
-        get() = prefs.getString("rol", null)
-        set(v) = prefs.edit().putString("rol", v).apply()
-
-    // Alarma a la que está unido este celular (= uid del dueño). El dueño usa la suya propia.
+    // Alarma de esta cuenta (= su uid)
     var alarma: String?
         get() = prefs.getString("alarma", null)
         set(v) = prefs.edit().putString("alarma", v).apply()
@@ -78,7 +71,7 @@ object Repo {
 
     fun cerrarSesion() {
         desconectar()
-        rol = null; alarma = null
+        alarma = null
         auth.signOut()
     }
 
@@ -91,45 +84,12 @@ object Repo {
         else -> "Error: ${e?.message}"
     }
 
-    // ---------- Roles y código de la alarma ----------
-    // El dueño: su alarma es la de su propia cuenta y él también es miembro (le suena a él)
-    fun serDueno() {
-        if (alarma != null && alarma != uid) desconectar()   // deja la alarma a la que estaba invitado
-        rol = "dueno"; alarma = uid
-        asegurarCodigo()
+    // ---------- Alarma de la cuenta ----------
+    // Cada cuenta tiene su alarma; el usuario es su único miembro (su umbral y si está sonando)
+    fun prepararAlarma() {
+        alarma = uid
         refAlarma("miembros/$uid").updateChildren(mapOf("email" to email))
     }
-
-    // Si la alarma aún no tiene código, crea uno de 6 letras. Si Firebase lo rechaza, guarda el motivo.
-    var errorCodigo by mutableStateOf<String?>(null)
-    fun asegurarCodigo() {
-        errorCodigo = null
-        refAlarma("codigo").addListenerForSingleValueEvent(object : ValueEventListener {
-            override fun onDataChange(s: DataSnapshot) {
-                if (s.exists()) return
-                val codigo = (1..6).map { "ABCDEFGHJKLMNPQRSTUVWXYZ23456789".random() }.joinToString("")
-                db.getReference("codigos/$codigo").setValue(uid)
-                    .addOnSuccessListener { refAlarma("codigo").setValue(codigo) }
-                    .addOnFailureListener { errorCodigo = it.message }
-            }
-            override fun onCancelled(e: DatabaseError) { errorCodigo = e.message }
-        })
-    }
-
-    // Invitado: busca el código y se agrega como miembro de esa alarma
-    fun unirse(codigo: String, listo: (String?) -> Unit) {
-        db.getReference("codigos/${codigo.trim().uppercase()}").get()
-            .addOnSuccessListener { s ->
-                val admin = s.getValue(String::class.java) ?: return@addOnSuccessListener listo("Ese código no existe")
-                alarma = admin; rol = "invitado"
-                refAlarma("miembros/$uid").updateChildren(mapOf("email" to email))
-                    .addOnSuccessListener { listo(null) }
-                    .addOnFailureListener { listo("No se pudo unir: ${it.message}") }
-            }
-            .addOnFailureListener { listo("Sin conexión o código inválido") }
-    }
-
-    fun salirDeAlarma() { desconectar(); alarma = null }
 
     // Borra lo que quedó en cola sin enviar (ej. una alarma activada justo al perder internet),
     // para que no llegue tarde cuando vuelva la conexión.
@@ -142,11 +102,10 @@ object Repo {
 
     // Marca este celular como conectado. Si se corta la conexión, Firebase lo marca offline solo.
     fun registrarDispositivo() {
-        val r = rol ?: return
         if (alarma == null) return
         val c = refAlarma("conexiones/$idDispositivo")
         c.onDisconnect().updateChildren(mapOf("online" to false))
-        c.setValue(Conexion(r, "${Build.MANUFACTURER} ${Build.MODEL}", email, true, System.currentTimeMillis()))
+        c.setValue(Conexion("celular", "${Build.MANUFACTURER} ${Build.MODEL}", email, true, System.currentTimeMillis()))
     }
     fun marcarDato() { if (alarma != null) actualizar(refAlarma("conexiones/$idDispositivo"), mapOf("ultimoDato" to System.currentTimeMillis())) }
     fun desconectar() { if (usuario != null && alarma != null) actualizar(refAlarma("conexiones/$idDispositivo"), mapOf("online" to false)) }
