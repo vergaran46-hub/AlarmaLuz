@@ -17,8 +17,8 @@ import java.util.UUID
     codigos/{CODIGO}            = uid del admin (para unirse con el código)
     alarmas/{uidAdmin}/
         codigo                  código de 6 letras de esta alarma
-        estado                  luz, armada, admin  (lo escribe el Activador del admin)
-        miembros/{uid}          email, umbral, sonando, sonoEn, luzAlSonar (uno por usuario Monitoreo)
+        estado                  luz, armada, admin, arduino  (lo escribe el celular del dueño)
+        miembros/{uid}          email, umbral, sonando, sonoEn, luzAlSonar (el dueño y cada invitado)
         conexiones/{celular}    rol, modelo, email, online, ultimoDato
         historial/{uid}/{id}    alarmas de cada usuario
         lecturas/{id}           lecturas que el Arduino guardó sin conexión (hora, lux)
@@ -32,6 +32,7 @@ data class Config(val vibracion: Boolean = true, val linterna: Boolean = true, v
 data class Conexion(val rol: String = "", val modelo: String = "", val email: String = "",
                     val online: Boolean = false, val ultimoDato: Long = 0)
 data class Evento(val tipo: String = "sono", val sonoEn: Long = 0, val apagadaEn: Long = 0, val lux: Int = 0)
+data class Lectura(val hora: Long = 0, val lux: Int = 0)
 
 // Todo lo de Firebase vive aquí. Las pantallas solo llaman a estas funciones.
 object Repo {
@@ -46,15 +47,20 @@ object Repo {
     val uid get() = usuario?.uid ?: ""
     val email get() = usuario?.email ?: ""
 
-    // Rol de ESTE celular ("activador" o "monitoreo")
+    // Rol de ESTE celular: "dueno" (tiene el Arduino) o "invitado" (entró con un código)
     var rol: String?
         get() = prefs.getString("rol", null)
         set(v) = prefs.edit().putString("rol", v).apply()
 
-    // Alarma a la que está unido este celular (= uid del admin). El Activador usa la suya propia.
+    // Alarma a la que está unido este celular (= uid del dueño). El dueño usa la suya propia.
     var alarma: String?
         get() = prefs.getString("alarma", null)
         set(v) = prefs.edit().putString("alarma", v).apply()
+
+    // Dirección del Arduino vinculado: después solo se conecta a ese
+    var arduinoGuardado: String?
+        get() = prefs.getString("arduino", null)
+        set(v) = prefs.edit().putString("arduino", v).apply()
 
     private val idDispositivo: String
         get() = prefs.getString("id", null) ?: UUID.randomUUID().toString().also { prefs.edit().putString("id", it).apply() }
@@ -86,11 +92,12 @@ object Repo {
     }
 
     // ---------- Roles y código de la alarma ----------
-    // El admin: su alarma es la de su propia cuenta.
-    fun serActivador() {
-        if (alarma != null && alarma != uid) desconectar()   // deja la alarma de otro admin
-        rol = "activador"; alarma = uid
+    // El dueño: su alarma es la de su propia cuenta y él también es miembro (le suena a él)
+    fun serDueno() {
+        if (alarma != null && alarma != uid) desconectar()   // deja la alarma a la que estaba invitado
+        rol = "dueno"; alarma = uid
         asegurarCodigo()
+        refAlarma("miembros/$uid").updateChildren(mapOf("email" to email))
     }
 
     // Si la alarma aún no tiene código, crea uno de 6 letras. Si Firebase lo rechaza, guarda el motivo.
@@ -109,12 +116,12 @@ object Repo {
         })
     }
 
-    // Usuario Monitoreo: busca el código y se agrega como miembro de esa alarma
+    // Invitado: busca el código y se agrega como miembro de esa alarma
     fun unirse(codigo: String, listo: (String?) -> Unit) {
         db.getReference("codigos/${codigo.trim().uppercase()}").get()
             .addOnSuccessListener { s ->
                 val admin = s.getValue(String::class.java) ?: return@addOnSuccessListener listo("Ese código no existe")
-                alarma = admin; rol = "monitoreo"
+                alarma = admin; rol = "invitado"
                 refAlarma("miembros/$uid").updateChildren(mapOf("email" to email))
                     .addOnSuccessListener { listo(null) }
                     .addOnFailureListener { listo("No se pudo unir: ${it.message}") }

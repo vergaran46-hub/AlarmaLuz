@@ -25,16 +25,23 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import java.util.UUID
 
 /*  CONEXIÓN BLUETOOTH (BLE) CON EL ARDUINO
-    El sketch LuzAlarmaBLE tiene un servicio con 4 características:
-        ...0001  luz        (Arduino -> app)  número en lux
-        ...0002  comando    (app -> Arduino)  ARMAR, DESARMAR, SONAR, PARAR, UMBRAL:150
-        ...0003  estado     (Arduino -> app)  armada=1;sonando=0;umbral=100
+    El sketch LuzAlarmaBLE tiene un servicio con 4 características (todo viaja cifrado):
+        ...0001  luz        (Arduino -> app)  "64"
+        ...0002  comando    (app -> Arduino)  HOLA:1234, ARMAR, DESARMAR, SONAR, PARAR, UMBRAL:150
+        ...0003  estado     (Arduino -> app)  "R1234" al conectar, después "A1S0U100"
         ...0004  historial  (Arduino -> app)  "segundosAtras,lux" guardados sin conexión
+
+    SEGURIDAD
+        1. Clave compartida: la app y el Arduino tienen la misma CLAVE.
+        2. Verificación: al conectar, el Arduino manda un número al azar (reto).
+           La app responde HOLA:reto cifrado. Si no lo hace en 5 s, el Arduino corta.
+        3. Cifrado: cada letra se corre según la clave (como César, pero con una clave larga).
+           En cada conexión la clave empieza en otra posición (el reto), así el mismo
+           comando se ve distinto cada vez.
+        4. Solo tu Arduino: la primera vez se guarda su dirección y después solo se conecta a ese.
 */
 @SuppressLint("MissingPermission")
 object Arduino {
@@ -47,6 +54,7 @@ object Arduino {
     private val HISTORIAL = UUID.fromString("19b10004-e8f2-537e-4f6c-d104768a1214")
     private val AVISOS = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
     private const val NOMBRE = "LuzAlarma"
+    private const val CLAVE = "LuzAlarma-INACAP-2026"
 
     // ---------- Lo que muestran las pantallas ----------
     var estado by mutableStateOf("Desconectado")
@@ -65,6 +73,7 @@ object Arduino {
     private var comandoChar: BluetoothGattCharacteristic? = null
     private var activo = false
     private var buscando = false
+    private var reto = 0
     private val cola = ArrayDeque<() -> Unit>()
     private var ocupado = false
 
@@ -75,6 +84,19 @@ object Arduino {
 
     fun tienePermisos(ctx: Context) =
         permisos().all { ContextCompat.checkSelfPermission(ctx, it) == PackageManager.PERMISSION_GRANTED }
+
+    // ---------- Cifrado ----------
+    fun cifrar(texto: String, inicio: Int): String = texto.mapIndexed { i, letra ->
+        val c = letra.code - 32
+        val paso = CLAVE[(inicio + i) % CLAVE.length].code - 32
+        (32 + (c + paso) % 95).toChar()
+    }.joinToString("")
+
+    fun descifrar(texto: String, inicio: Int): String = texto.mapIndexed { i, letra ->
+        val c = letra.code - 32
+        val paso = CLAVE[(inicio + i) % CLAVE.length].code - 32
+        (32 + (c - paso + 95) % 95).toChar()
+    }.joinToString("")
 
     // ---------- Iniciar y detener ----------
     fun iniciar(ctx: Context) {
@@ -98,6 +120,13 @@ object Arduino {
         estado = "Desconectado"
     }
 
+    // Borra el Arduino guardado para poder vincular otro
+    fun olvidar(ctx: Context) {
+        detener()
+        Repo.arduinoGuardado = null
+        iniciar(ctx)
+    }
+
     // ---------- Buscar el Arduino ----------
     private fun adaptador(): BluetoothAdapter? = contexto?.getSystemService(BluetoothManager::class.java)?.adapter
 
@@ -119,7 +148,7 @@ object Arduino {
             reintentar(5_000)
             return
         }
-        estado = "Buscando el Arduino…"
+        estado = if (Repo.arduinoGuardado == null) "Buscando un Arduino LuzAlarma…" else "Buscando tu Arduino…"
         buscando = true
         val ajustes = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
         escaner.startScan(null, ajustes, alEscanear)
@@ -149,8 +178,10 @@ object Arduino {
         override fun onScanResult(tipo: Int, resultado: ScanResult) {
             val registro = resultado.scanRecord
             val esArduino = registro?.serviceUuids?.contains(ParcelUuid(SERVICIO)) == true || registro?.deviceName == NOMBRE
+            val guardado = Repo.arduinoGuardado
+            val esElMio = guardado == null || guardado == resultado.device.address
             val ctx = contexto
-            if (!esArduino || !buscando || ctx == null) return
+            if (!esArduino || !esElMio || !buscando || ctx == null) return
             detenerBusqueda()
             estado = "Conectando…"
             gatt = resultado.device.connectGatt(ctx, false, alCambiar, BluetoothDevice.TRANSPORT_LE)
@@ -168,7 +199,7 @@ object Arduino {
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, nuevoEstado: Int) {
             principal.post {
                 if (nuevoEstado == BluetoothProfile.STATE_CONNECTED) {
-                    estado = "Conectado, preparando…"
+                    estado = "Conectado, verificando la clave…"
                     g.discoverServices()
                 } else if (nuevoEstado == BluetoothProfile.STATE_DISCONNECTED) {
                     g.close()
@@ -179,7 +210,7 @@ object Arduino {
                     if (conectado) perdidas++
                     conectado = false
                     if (activo) {
-                        estado = "Se perdió la conexión. Reconectando…"
+                        if (!estado.startsWith("Clave")) estado = "Se perdió la conexión. Reconectando…"
                         reintentar(2_000)
                     }
                 }
@@ -195,10 +226,16 @@ object Arduino {
                     return@post
                 }
                 comandoChar = servicio.getCharacteristic(COMANDO)
+                reto = 0
                 listOf(LUZ, ESTADO, HISTORIAL).forEach { id -> servicio.getCharacteristic(id)?.let { activarAvisos(g, it) } }
-                listOf(LUZ, ESTADO).forEach { id -> servicio.getCharacteristic(id)?.let { leer(g, it) } }
-                conectado = true
-                estado = "Conectado"
+                servicio.getCharacteristic(ESTADO)?.let { leer(g, it) }
+                // Si en 8 s no se verificó la clave, se corta
+                principal.postDelayed({
+                    if (gatt == g && !conectado) {
+                        estado = "Clave no verificada: el Arduino no respondió"
+                        g.disconnect()
+                    }
+                }, 8_000)
             }
         }
 
@@ -215,11 +252,11 @@ object Arduino {
         override fun onCharacteristicRead(g: BluetoothGatt, c: BluetoothGattCharacteristic, status: Int) {
             if (Build.VERSION.SDK_INT >= 33) return
             val valor = c.value ?: byteArrayOf()
-            principal.post { recibir(c.uuid, valor); siguiente() }
+            principal.post { recibir(g, c.uuid, valor); siguiente() }
         }
 
         override fun onCharacteristicRead(g: BluetoothGatt, c: BluetoothGattCharacteristic, valor: ByteArray, status: Int) {
-            principal.post { recibir(c.uuid, valor); siguiente() }
+            principal.post { recibir(g, c.uuid, valor); siguiente() }
         }
 
         @Suppress("DEPRECATION")
@@ -227,11 +264,11 @@ object Arduino {
         override fun onCharacteristicChanged(g: BluetoothGatt, c: BluetoothGattCharacteristic) {
             if (Build.VERSION.SDK_INT >= 33) return
             val valor = c.value ?: return
-            principal.post { recibir(c.uuid, valor) }
+            principal.post { recibir(g, c.uuid, valor) }
         }
 
         override fun onCharacteristicChanged(g: BluetoothGatt, c: BluetoothGattCharacteristic, valor: ByteArray) {
-            principal.post { recibir(c.uuid, valor) }
+            principal.post { recibir(g, c.uuid, valor) }
         }
     }
 
@@ -271,14 +308,17 @@ object Arduino {
         if (!g.readCharacteristic(c)) siguiente()
     }
 
-    // ---------- Enviar comandos ----------
-    @Suppress("DEPRECATION")
+    // ---------- Enviar comandos (siempre cifrados) ----------
     fun enviar(comando: String) {
+        if (conectado) escribir(comando)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun escribir(texto: String) {
         val g = gatt ?: return
         val c = comandoChar ?: return
-        if (!conectado) return
         encolar {
-            val datos = comando.toByteArray(Charsets.UTF_8)
+            val datos = cifrar(texto, reto).toByteArray(Charsets.US_ASCII)
             val ok = if (Build.VERSION.SDK_INT >= 33) {
                 g.writeCharacteristic(c, datos, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT) == BluetoothStatusCodes.SUCCESS
             } else {
@@ -290,24 +330,56 @@ object Arduino {
         }
     }
 
-    // ---------- Recibir datos ----------
-    private fun recibir(id: UUID, valor: ByteArray) {
+    // ---------- Recibir datos (se descifran) ----------
+    private fun recibir(g: BluetoothGatt, id: UUID, valor: ByteArray) {
+        val texto = String(valor, Charsets.US_ASCII)
+        if (texto.isEmpty()) return
         when (id) {
-            LUZ -> luz = if (valor.size >= 4) ByteBuffer.wrap(valor).order(ByteOrder.LITTLE_ENDIAN).int else valor.firstOrNull()?.toInt()
-            ESTADO -> {
-                val partes = String(valor, Charsets.UTF_8).split(";")
-                    .mapNotNull { p -> p.split("=").takeIf { it.size == 2 }?.let { it[0] to it[1] } }
-                    .toMap()
-                partes["armada"]?.let { armada = it == "1" }
-                partes["sonando"]?.let { sonando = it == "1" }
-                partes["umbral"]?.toIntOrNull()?.let { umbral = it }
-            }
-            HISTORIAL -> {
-                val p = String(valor, Charsets.UTF_8).split(",")
-                val segundos = p.getOrNull(0)?.trim()?.toLongOrNull()
-                val lux = p.getOrNull(1)?.trim()?.toIntOrNull()
+            ESTADO -> if (!conectado) verificar(g, texto) else leerEstado(descifrar(texto, reto))
+            LUZ -> if (conectado) descifrar(texto, reto).toIntOrNull()?.let { luz = it }
+            HISTORIAL -> if (conectado) {
+                val p = descifrar(texto, reto).split(",")
+                val segundos = p.getOrNull(0)?.toLongOrNull()
+                val lux = p.getOrNull(1)?.toIntOrNull()
                 if (segundos != null && lux != null) alRecibirHistorial(segundos, lux)
             }
         }
+    }
+
+    // Primero llega el reto "R1234" (cifrado desde el inicio de la clave). La app responde HOLA:1234.
+    // Después llega el estado cifrado con el reto: si se descifra bien, el Arduino tiene nuestra clave.
+    private fun verificar(g: BluetoothGatt, texto: String) {
+        if (reto == 0) {
+            val mensaje = descifrar(texto, 0)
+            val numero = mensaje.drop(1).toIntOrNull()
+            if (mensaje.length == 5 && mensaje.startsWith("R") && numero != null) {
+                reto = numero
+                escribir("HOLA:$reto")
+            } else {
+                estado = "Clave incorrecta: ese aparato no es tu Arduino"
+                g.disconnect()
+            }
+        } else {
+            val estadoArduino = descifrar(texto, reto)
+            if (FORMATO_ESTADO.matches(estadoArduino)) {
+                conectado = true
+                estado = "Conectado y verificado"
+                if (Repo.arduinoGuardado == null) Repo.arduinoGuardado = g.device.address
+                leerEstado(estadoArduino)
+            } else {
+                estado = "Clave incorrecta: ese aparato no es tu Arduino"
+                g.disconnect()
+            }
+        }
+    }
+
+    // "A1S0U100" -> armada, sonando, umbral
+    private val FORMATO_ESTADO = Regex("A(\\d)S(\\d)U(\\d+)")
+
+    private fun leerEstado(texto: String) {
+        val partes = FORMATO_ESTADO.find(texto)?.groupValues ?: return
+        armada = partes[1] == "1"
+        sonando = partes[2] == "1"
+        umbral = partes[3].toIntOrNull() ?: umbral
     }
 }
