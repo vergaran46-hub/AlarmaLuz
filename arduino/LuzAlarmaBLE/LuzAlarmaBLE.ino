@@ -99,7 +99,7 @@ void loop() {
   }
 
   leerSerial();
-  manejarSonido(ahora);
+  manejarSonido(millis());
   if (conectado) enviarHistorial(ahora);
 }
 
